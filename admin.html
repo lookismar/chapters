@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="robots" content="noindex,nofollow">
+<title>لوحة التحكم | lookismar</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<style>
+:root{--ac:#f5c400}
+body{margin:0;font-family:Tahoma,sans-serif;background:#121212;color:#f2f2f2}
+header{background:var(--ac);color:#1a1a1a;padding:12px 20px;font-weight:900;font-size:22px}
+main{max-width:700px;margin:0 auto;padding:20px}
+.p{background:#1e1e1e;border:1px solid #333;border-radius:10px;padding:16px;margin-bottom:16px}
+input,select,textarea{width:100%;padding:9px;margin:6px 0 12px;border:1px solid #444;border-radius:8px;background:#121212;color:#f2f2f2;font:inherit}
+button{background:var(--ac);color:#1a1a1a;border:0;border-radius:8px;padding:9px 16px;font:700 15px Tahoma;cursor:pointer;margin:2px}
+button.g{background:#333;color:#f2f2f2}
+.mu{color:#aaa}
+</style>
+</head>
+<body>
+<header>lookismar - لوحة التحكم</header>
+<main id="app"></main>
+<script>
+const app=document.getElementById('app');
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const sha=async t=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('lk:'+t)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+let D={series:[]},files={},say=t=>{const m=document.getElementById('msg');if(m)m.textContent=t};
+const IMG=/\.(jpe?g|png|webp|gif|bmp|avif)$/i;
+const extOf=b=>b.type==='image/webp'?'webp':b.type==='image/jpeg'?'jpg':'png';
+async function expand(list){const out=[];
+ for(const f of list){
+  if(/\.(cbz|zip)$/i.test(f.name)){
+   const z=await JSZip.loadAsync(f);
+   const es=Object.values(z.files).filter(e=>!e.dir&&IMG.test(e.name)&&!/__MACOSX|\/\./.test(e.name)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+   for(const e of es)out.push(await e.async('blob'));
+  }else if(IMG.test(f.name))out.push(f)}
+ return out}
+async function squeeze(blob,maxW,q){
+ const bmp=await createImageBitmap(blob);
+ const sc=Math.min(1,maxW/bmp.width),w=Math.round(bmp.width*sc),SS=Math.floor(3000/sc),res=[];
+ for(let y=0;y<bmp.height;y+=SS){const sh=Math.min(SS,bmp.height-y),dh=Math.max(1,Math.round(sh*sc));
+  const c=document.createElement('canvas');c.width=w;c.height=dh;
+  c.getContext('2d').drawImage(bmp,0,y,bmp.width,sh,0,0,w,dh);
+  let b=await new Promise(r=>c.toBlob(r,'image/webp',q));
+  if(!b||b.type!=='image/webp')b=await new Promise(r=>c.toBlob(r,'image/jpeg',q));
+  res.push(b)}
+ if(bmp.close)bmp.close();return res}
+let CFG=JSON.parse(localStorage.getItem('lk_gh')||'null'),orig=new Set();
+const gh=async(p,o={})=>{const r=await fetch('https://api.github.com/repos/'+CFG.o+'/'+CFG.r+p,{...o,headers:{Authorization:'Bearer '+CFG.t,Accept:'application/vnd.github+json',...(o.headers||{})}});
+ if(!r.ok)throw new Error('GitHub '+r.status+(r.status===401?' (التوكن خاطئ)':r.status===404?' (تحقق من الحساب واسم المستودع)':''));return r};
+const POST=b=>({method:'POST',body:JSON.stringify(b)});
+const paths=()=>{const a=[];D.series.forEach(s=>{if(s.cover)a.push(s.cover);s.chapters.forEach(c=>a.push(...c.pages))});return a};
+const b64of=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result.split(',')[1]);r.onerror=no;r.readAsDataURL(f)});
+function settings(){
+ const c=CFG||{o:'',r:'',b:'main',t:''};
+ app.innerHTML=`<div class="p"><b>إعدادات GitHub</b><label>اسم حساب GitHub</label><input id="go1" value="${esc(c.o)}"><label>اسم المستودع</label><input id="go2" value="${esc(c.r)}"><label>الفرع</label><input id="go3" value="${esc(c.b)}"><label>التوكن (Personal Access Token)</label><input id="go4" type="password" value="${esc(c.t)}"><button id="sv">حفظ</button><p class="mu" id="msg"></p></div>`;
+ sv.onclick=()=>{CFG={o:go1.value.trim(),r:go2.value.trim(),b:go3.value.trim()||'main',t:go4.value.trim()};
+  if(!CFG.o||!CFG.r||!CFG.t)return say('أكمل الحقول');localStorage.setItem('lk_gh',JSON.stringify(CFG));boot()}}
+async function boot(){
+ if(!CFG)return settings();
+ let err='';
+ try{D=await (await gh('/contents/manifest.json?ref='+CFG.b,{headers:{Accept:'application/vnd.github.raw+json'}})).json()}
+ catch(e){D={series:[]};if(!/404/.test(e.message))err=e.message}
+ orig=new Set(paths());files={};panel();if(err)say('خطأ: '+err)}
+async function publish(){try{
+ say('الاتصال بـ GitHub...');
+ const cs=(await (await gh('/git/ref/heads/'+CFG.b)).json()).object.sha;
+ const bt=(await (await gh('/git/commits/'+cs)).json()).tree.sha;
+ const cur=new Set(paths()),tree=[],ks=Object.keys(files).filter(p=>cur.has(p));
+ let i=0;for(const p of ks){say(`رفع ${++i}/${ks.length}...`);
+  const bl=await (await gh('/git/blobs',POST({content:await b64of(files[p]),encoding:'base64'}))).json();
+  tree.push({path:p,mode:'100644',type:'blob',sha:bl.sha})}
+ for(const p of orig)if(!cur.has(p))tree.push({path:p,mode:'100644',type:'blob',sha:null});
+ const mf=await (await gh('/git/blobs',POST({content:JSON.stringify(D),encoding:'utf-8'}))).json();
+ tree.push({path:'manifest.json',mode:'100644',type:'blob',sha:mf.sha});
+ say('إنهاء النشر...');
+ const nt=await (await gh('/git/trees',POST({base_tree:bt,tree}))).json();
+ const nc=await (await gh('/git/commits',POST({message:'update '+new Date().toISOString(),tree:nt.sha,parents:[cs]}))).json();
+ await gh('/git/refs/heads/'+CFG.b,{method:'PATCH',body:JSON.stringify({sha:nc.sha})});
+ orig=cur;files={};say('تم النشر! ستظهر التغييرات للقراء خلال دقيقة تقريباً.')
+}catch(e){say('خطأ: '+e.message)}}
+function lock(){
+ const has=localStorage.getItem('lk_h');
+ app.innerHTML=`<div class="p"><b>${has?'أدخل كلمة السر':'هذا الجهاز جديد: اختر كلمة سر لجهازك'}</b><input id="pw" type="password"><button id="go">دخول</button><p class="mu" id="msg"></p></div>`;
+ document.getElementById('go').onclick=async()=>{const h=await sha(pw.value);
+  if(!has){if(pw.value.length<6)return say('6 أحرف على الأقل');localStorage.setItem('lk_h',h)}
+  else if(h!==has)return say('كلمة السر خاطئة');
+  boot()};
+}
+function panel(){
+ const opts=D.series.map(s=>`<option value="${esc(s.id)}">${esc(s.title)}</option>`).join('');
+ app.innerHTML=`<div class="p"><b>إضافة مانهوا</b><input id="st" placeholder="اسم المانهوا"><textarea id="sd" rows="3" placeholder="الوصف"></textarea><label>صورة الغلاف</label><input id="sc" type="file" accept="image/*"><button id="bs">إضافة</button></div>
+ <div class="p"><b>إضافة فصل</b><select id="cs">${opts}</select><input id="cn" type="number" step="any" placeholder="رقم الفصل"><input id="ct" placeholder="عنوان الفصل (اختياري)"><label>ملفات الفصل: صور أو ملف CBZ/ZIP (يمكن اختيار عدة ملفات)</label><input id="cf" type="file" accept="image/*,.cbz,.zip" multiple><label>جودة الضغط</label><select id="ql"><option value="0.88">عالية</option><option value="0.78" selected>متوسطة (موصى بها)</option><option value="0.62">منخفضة (أصغر حجماً)</option></select><button id="bc">إضافة الفصل</button></div>
+ <div class="p"><b>المحتوى الحالي</b>${D.series.map(s=>`<p><b>${esc(s.title)}</b> <button class="g" data-ds="${esc(s.id)}">حذف</button><br>${s.chapters.map(c=>`<button class="g" data-dc="${esc(s.id)}|${c.n}">حذف فصل ${c.n}</button>`).join('')}</p>`).join('')||'<span class="mu">لا شيء بعد</span>'}</div>
+ <div class="p"><button id="pub">نشر التغييرات على الموقع</button> <button class="g" id="set">إعدادات GitHub</button><p class="mu">تظهر التغييرات للقراء خلال دقيقة تقريباً من النشر.</p><p id="msg" class="mu"></p></div>`;
+ const ext=f=>(f.name.split('.').pop()||'jpg').toLowerCase().replace(/[^a-z0-9]/g,'');
+ bs.onclick=async()=>{try{const t=st.value.trim();if(!t)return say('اكتب الاسم');const id='m'+Date.now().toString(36);let cover='';
+  if(sc.files[0]){say('ضغط الغلاف...');const b=(await squeeze(sc.files[0],500,.8))[0];cover=`series/${id}/cover.${extOf(b)}`;files[cover]=b}
+  D.series.push({id,title:t,desc:sd.value.trim(),cover,chapters:[]});panel();say('تمت الإضافة')}catch(e){say('خطأ: '+e.message)}};
+ bc.onclick=async()=>{try{const s=D.series.find(x=>x.id===cs.value);const n=parseFloat(cn.value);
+  if(!s||isNaN(n)||!cf.files.length)return say('أكمل الحقول');if(s.chapters.some(c=>c.n===n))return say('الفصل موجود');
+  say('جاري قراءة الملفات...');
+  const src=await expand([...cf.files].sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})));
+  if(!src.length)return say('لم أجد صوراً في الملفات');
+  const q=+ql.value,pages=[];let k=0,bf=0,af=0;
+  for(let i=0;i<src.length;i++){say(`ضغط الصورة ${i+1}/${src.length}...`);bf+=src[i].size;
+   for(const b of await squeeze(src[i],900,q)){k++;const p=`series/${s.id}/${n}/${String(k).padStart(3,'0')}.${extOf(b)}`;files[p]=b;pages.push(p);af+=b.size}}
+  s.chapters.push({n,title:ct.value.trim(),pages,t:Date.now()});panel();
+  const mb=x=>(x/1048576).toFixed(1)+' MB';say(`تمت إضافة الفصل (${k} صورة): ${mb(bf)} ← ${mb(af)}`)}catch(e){say('خطأ: '+e.message)}};
+ app.querySelectorAll('[data-ds]').forEach(b=>b.onclick=()=>{if(b.dataset.c!=='1'){b.dataset.c='1';b.textContent='تأكيد؟';return}D.series=D.series.filter(s=>s.id!==b.dataset.ds);panel()});
+ app.querySelectorAll('[data-dc]').forEach(b=>b.onclick=()=>{if(b.dataset.c!=='1'){b.dataset.c='1';b.textContent='تأكيد؟';return}const[a,n]=b.dataset.dc.split('|');const s=D.series.find(x=>x.id===a);s.chapters=s.chapters.filter(c=>c.n!=n);panel()});
+ pub.onclick=publish;set.onclick=settings;
+}
+lock();
+</script>
+</body>
+</html>
